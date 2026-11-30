@@ -85,6 +85,12 @@ SCOUT_FREE_PROXY=true
 
 Proxies are optional. All scrapers work without them. Twitch automatically falls back to a direct connection if the proxy fails.
 
+## Using Monid (optional)
+
+Scout can look up emails through Hunter via Monid (one API key, pay per call).
+Set `MONID_API_KEY` in `.env` to enable it. A Hunter key is optional.
+See https://docs.monid.ai for setup.
+
 ## How Enrichment Works
 
 After scraping, Scout enriches leads with verified email addresses:
