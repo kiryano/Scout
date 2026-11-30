@@ -167,7 +167,9 @@ def enrich_profiles(profiles):
         return profiles
 
     from app.scrapers.enrichment import LeadEnricher
-    hunter_key = os.environ.get('HUNTER_API_KEY', '').strip() or None
+    hunter_key = None
+    if not os.environ.get('MONID_API_KEY'):
+        hunter_key = os.environ.get('HUNTER_API_KEY', '').strip() or None
     enricher = LeadEnricher(hunter_api_key=hunter_key)
 
     console.print()

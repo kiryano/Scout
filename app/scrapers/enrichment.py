@@ -1,4 +1,7 @@
 import re
+import json
+import os
+import time
 import dns.resolver
 import smtplib
 import socket
@@ -85,7 +88,8 @@ class LeadEnricher:
                     email_candidates.append((c, 'smtp_guess'))
                     break
 
-        if self.hunter_api_key and lead_data.get('full_name') and website:
+        if ((os.environ.get('MONID_API_KEY') or self.hunter_api_key)
+                and lead_data.get('full_name') and website):
             hunter_email = self._find_with_hunter(
                 lead_data.get('full_name'), website
             )
@@ -505,7 +509,8 @@ class LeadEnricher:
         return result
 
     def _find_with_hunter(self, full_name: Optional[str], website: Optional[str]) -> Optional[str]:
-        if not self.hunter_api_key or not full_name or not website:
+        monid_key = os.environ.get('MONID_API_KEY')
+        if not (monid_key or self.hunter_api_key) or not full_name or not website:
             return None
 
         try:
@@ -517,20 +522,63 @@ class LeadEnricher:
             if len(parts) < 2:
                 return None
 
-            resp = httpx.get('https://api.hunter.io/v2/email-finder', params={
+            params = {
                 'domain': domain,
                 'first_name': parts[0],
                 'last_name': parts[-1],
-                'api_key': self.hunter_api_key,
-            }, timeout=10)
+            }
+            if monid_key:
+                data = self._find_with_monid(monid_key, params)
+            else:
+                resp = httpx.get('https://api.hunter.io/v2/email-finder', params={
+                    **params,
+                    'api_key': self.hunter_api_key,
+                }, timeout=10)
+                data = resp.json()
 
-            data = resp.json()
             if data.get('data', {}).get('email'):
                 return data['data']['email']
         except Exception as e:
             logger.debug(f"Hunter.io error: {e}")
 
         return None
+
+    def _find_with_monid(self, key: str, params: Dict[str, str]) -> Dict:
+        headers = {'Authorization': f'Bearer {key}'}
+        payload = {
+            'provider': 'hunterio',
+            'endpoint': '/email-finder',
+            'input': {'queryParams': params},
+        }
+        deadline = time.monotonic() + 10
+        resp = httpx.post(
+            'https://api.monid.ai/v1/run',
+            headers={**headers, 'Content-Type': 'application/json; charset=utf-8'},
+            content=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+            timeout=10,
+        )
+        resp.raise_for_status()
+        run = resp.json()
+        if resp.status_code == 202:
+            run_url = f"https://api.monid.ai/v1/runs/{run['runId']}"
+            while time.monotonic() + 2 < deadline:
+                time.sleep(2)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                resp = httpx.get(run_url, headers=headers, timeout=remaining)
+                resp.raise_for_status()
+                run = resp.json()
+                if run.get('status') in ('COMPLETED', 'FAILED', 'TIMED_OUT', 'STOPPED', 'BLOCKED'):
+                    break
+            if run.get('status') != 'COMPLETED':
+                raise RuntimeError(f"Monid run did not complete: {run.get('status')}")
+
+        provider_response = run.get('providerResponse') or {}
+        if provider_response.get('httpStatus', 200) >= 400:
+            # Direct Hunter errors also produce no email.
+            return {}
+        return run['output']
 
     def _calculate_lead_score(self, lead_data: Dict) -> int:
         score = 0
